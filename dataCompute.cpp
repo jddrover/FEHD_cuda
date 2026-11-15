@@ -313,7 +313,7 @@ MVAR<float> mkAR(dataClass<float> datain,std::vector<int> lagList,float P)
 
   float Ssum = 0;
   int breakVal;
-  float Stotal = std::accumulate(S.begin(),S.end(),0);
+  float Stotal = std::accumulate(S.begin(),S.end(),0.0f); // 0.0f: a plain 0 would sum in int, truncating each partial sum
   for(int indx=0;indx<n;indx++)
     {
       Ssum += S[n-indx-1]/Stotal;
@@ -381,16 +381,17 @@ std::vector<float> PCA(dataClass<float> datain)
 
   float superb[numComps-1];
   std::vector<float> S(numComps);
-  std::vector<float> U(numComps*N);
   std::vector<float> VT(numComps*numComps);
   
-  int info = LAPACKE_sgesvd(LAPACK_COL_MAJOR,'S','S',N,numComps,
+  // Only S and V^T are used below, so U (N x numComps) is not computed (jobu = 'N').
+  float Unused = 0.0f;
+  int info = LAPACKE_sgesvd(LAPACK_COL_MAJOR,'N','S',N,numComps,
 			    dataArray.data(),N,
 			    S.data(),
-			    U.data(),N,
+			    &Unused,1,
 			    VT.data(),numComps,superb);
 
-  float Stotal = std::accumulate(S.begin(),S.end(),0);
+  float Stotal = std::accumulate(S.begin(),S.end(),0.0f); // 0.0f: a plain 0 would sum in int, truncating each partial sum
   float P = 0.99995;// This is a choice. I want to catch any approximation of zero.
   int nonZeroSingVals;
   float Ssum = 0.0;

@@ -1,6 +1,8 @@
 #include <iostream>
 #include <string>
 #include <fstream>
+#include <iterator>
+#include <cstdlib>
 //#include <experimental/filesystem>
 #include <filesystem>
 #include <time.h>
@@ -140,8 +142,12 @@ void setUpParameters(int argc,char** argv,paramContainer &params)
       std::string commandBase = "wc -l -w " + params.filename;
   
       f = popen(commandBase.c_str(),"r");
-      fgets(numPointsstr,100,f);
-      pclose(f);
+      if(f == nullptr)
+        throw std::invalid_argument("Could not run wc on " + params.filename + ". Exiting.");
+      char *got = fgets(numPointsstr,100,f);
+      int wcStatus = pclose(f);
+      if(got == nullptr || wcStatus != 0)
+        throw std::invalid_argument("Could not count lines/words in " + params.filename + " (does the file exist?). Exiting.");
       // Trim it up
 
       size_t skip = std::string(numPointsstr).find_first_not_of(" ");
@@ -379,10 +385,21 @@ void loadFile(std::string filename,std::vector<float> &dataSet)
       std::cout << "Could not open file" << std::endl;
       exit(1);
     }
-  float tempVal;
-
-  while (dStream >> tempVal)
-    dataSet.push_back(tempVal);
+  // Read the whole file, then convert it with strtof, which is several times faster than
+  // reading one value at a time with >>. Like >>, it skips whitespace between values and
+  // stops at the first thing that is not a number.
+  std::string text((std::istreambuf_iterator<char>(dStream)),std::istreambuf_iterator<char>());
+  dataSet.reserve(text.size()/8);
+  const char *pos = text.c_str();
+  char *next = nullptr;
+  while(true)
+    {
+      const float val = std::strtof(pos,&next);
+      if(next == pos)
+        break;
+      dataSet.push_back(val);
+      pos = next;
+    }
 
   return;
 }

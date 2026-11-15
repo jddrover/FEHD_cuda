@@ -88,6 +88,7 @@ void runFEHD(dataClass<float> dataArray, std::vector<float> &Lmat, paramContaine
 		  newTrans.data(),params.numPCs,
 		  beta, Lmat.data(), params.numPCs);
     }  
+  mkARGPU_release();
   return;
 }
 

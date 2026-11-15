@@ -190,9 +190,7 @@ void runFEHDstep(std::vector<float> &q_best, std::vector<float> &L,
 
   int numIts = 100;
   int minIndx;
-  int storeIndx;
   float val;
-  float val2;
   for(int iter = 0;iter<numIts;iter++)
     {      
       cublasScopy(cublasH,numComps*params.numParticles,wa.q_dev,1,q_base,1);
