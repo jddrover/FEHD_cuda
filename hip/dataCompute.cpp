@@ -7,6 +7,9 @@
 #include <lapacke.h>
 #include <algorithm>
 #include <numeric>
+#include <iostream>
+#include <cstdlib>
+#include <vector>
 
 dataClass<std::complex<float>> FFT(dataClass<float> datain)
 {
@@ -29,10 +32,20 @@ dataClass<std::complex<float>> FFT(dataClass<float> datain)
   fftw_complex *out;
   out = (fftw_complex*) fftw_malloc(sizeof(fftw_complex)*outsize);
   
+  if(in == nullptr || out == nullptr)
+    {
+      std::cout << "FFT: fftw_malloc failed" << std::endl;
+      exit(1);
+    }
   fftw_plan plan = fftw_plan_many_dft_r2c(1,&epochPts,numFFT,
 					  in,NULL,istride,idist,
 					  out,NULL,ostride,odist,
 					  FFTW_MEASURE);
+  if(plan == NULL)
+    {
+      std::cout << "FFT: could not create the FFTW plan" << std::endl;
+      exit(1);
+    }
   // Something learned here - FFTW_MEASURE changes in, so that data should be initialized
   // AFTER the plan is made.
   // Set in here
@@ -85,10 +98,20 @@ dataClass<std::complex<double>> FFT(dataClass<double> datain)
   fftw_complex *out;
   out = (fftw_complex*) fftw_malloc(sizeof(fftw_complex)*outsize);
   
+  if(in == nullptr || out == nullptr)
+    {
+      std::cout << "FFT: fftw_malloc failed" << std::endl;
+      exit(1);
+    }
   fftw_plan plan = fftw_plan_many_dft_r2c(1,&epochPts,numFFT,
 					  in,NULL,istride,idist,
 					  out,NULL,ostride,odist,
 					  FFTW_MEASURE);
+  if(plan == NULL)
+    {
+      std::cout << "FFT: could not create the FFTW plan" << std::endl;
+      exit(1);
+    }
   // Something learned here - FFTW_MEASURE changes in, so that data should be initialized
   // AFTER the plan is made.
   // Set in here
@@ -120,82 +143,103 @@ dataClass<std::complex<double>> FFT(dataClass<double> datain)
   return toReturn;
 }
 
-// This should be rewritten so that just N, and WT are given.
-dataClass<float> dpss(int N,float WT,int numTapers)
+// Discrete prolate spheroidal (Slepian) sequences.
+//   N         : taper length (points)
+//   WT        : time-half-bandwidth product NW (half-bandwidth W = WT/N cycles/sample)
+//   numTapers : number of tapers K, returned in order of decreasing concentration
+// Returns a dataClass with N points and K components (element tp*K + k).
+//
+// Uses the tridiagonal matrix that commutes with the prolate matrix
+// (Slepian 1978; Percival & Walden 1993, sec. 8.3):
+//   diag[n]   = ((N-1-2n)/2)^2 cos(2 pi W),   n = 0..N-1
+//   off[n-1]  = n (N-n) / 2,                  n = 1..N-1
+// Its eigenvectors for the K largest eigenvalues are the DPSS tapers. This is
+// O(N*K) memory and much faster and better conditioned than the dense N x N
+// prolate eigenproblem. Solved in double precision for both overloads.
+// Tapers have unit 2-norm, and signs follow scipy.signal.windows.dpss:
+// even-order tapers have positive sum, odd-order tapers start positive.
+namespace {
+std::vector<double> dpssDouble(int N,double WT,int numTapers)
 {
-  // Construct the prolate matrix
-  float Wfactor = float(WT)/float(N);
-  std::vector<float> A(N*N,2.0*Wfactor);
-  
-  float val;
-  for(int n=0;n<N;n++)
-    for(int m=n+1;m<N;m++)
-      {
-	val = 2.0*M_PI*Wfactor*float(n-m);
-	A[m*N+n] = std::sin(val)/(M_PI*float(n-m));
-      }
-  
-  std::vector<float> evs(N,0.0); // Store the eigenvalues
-  int info;
-  std::vector<int> ifail(N);
-  int eigsFound;
-  std::vector<float> Z(N*numTapers);
-  // Want to use the expert routine here. SSYEVX - only a certain number if eigenvalues are found.
-  //info = LAPACKE_ssyev(LAPACK_COL_MAJOR,'V','U',N,A.data(),N,evs.data());
-  info = LAPACKE_ssyevx(LAPACK_COL_MAJOR,'V','I','U',N,A.data(),N,0.5,1.1,N-numTapers+1,N,
-			0.0,&eigsFound,evs.data(),Z.data(),N,ifail.data());
-  if(info != 0)
+  if(N < 1 || numTapers < 1 || numTapers > N)
     {
-      std::cout << "ssyevx gave non zero info" << std::endl;
+      std::cout << "dpss: need 1 <= numTapers <= N" << std::endl;
       exit(1);
     }
-  std::vector<float> Aout(N*numTapers);
-  for(int row=0;row<numTapers;row++)
-    for(int col=0;col<N;col++)
-      Aout[col*numTapers+row] = Z[(numTapers-row-1)*N+col];
-  
+  double W = WT/double(N);
+  if(!(W > 0.0 && W < 0.5))
+    {
+      std::cout << "dpss: need 0 < WT/N < 0.5" << std::endl;
+      exit(1);
+    }
+
+  std::vector<double> d(N), e(std::max(N-1,1));
+  double c = std::cos(2.0*M_PI*W);
+  for(int n=0;n<N;n++)
+    {
+      double h = 0.5*double(N-1-2*n);
+      d[n] = h*h*c;
+    }
+  for(int n=1;n<N;n++)
+    e[n-1] = 0.5*double(n)*double(N-n);
+
+  int eigsFound = 0;
+  std::vector<double> evs(N);
+  std::vector<double> Z(size_t(N)*numTapers);
+  std::vector<int> ifail(N);
+  // Eigenvalues are returned in ascending order; ask for the K largest.
+  int info = LAPACKE_dstevx(LAPACK_COL_MAJOR,'V','I',N,d.data(),e.data(),
+			    0.0,0.0,N-numTapers+1,N,0.0,
+			    &eigsFound,evs.data(),Z.data(),N,ifail.data());
+  if(info != 0 || eigsFound != numTapers)
+    {
+      std::cout << "dpss: dstevx failed (info = " << info << ", eigenvalues found = " << eigsFound << ")" << std::endl;
+      exit(1);
+    }
+
+  // Reorder to decreasing eigenvalue, lay out as tp*K + k, fix signs.
+  std::vector<double> out(size_t(N)*numTapers);
+  double thresh = std::max(1e-7,1.0/double(N));
+  for(int k=0;k<numTapers;k++)
+    {
+      const double* z = Z.data()+size_t(numTapers-1-k)*N;
+      double sgn = 1.0;
+      if(k % 2 == 0)
+	{
+	  double s = 0.0;
+	  for(int n=0;n<N;n++) s += z[n];
+	  if(s < 0.0) sgn = -1.0;
+	}
+      else
+	{
+	  for(int n=0;n<N;n++)
+	    if(z[n]*z[n] > thresh)
+	      {
+		if(z[n] < 0.0) sgn = -1.0;
+		break;
+	      }
+	}
+      for(int n=0;n<N;n++)
+	out[size_t(n)*numTapers+k] = sgn*z[n];
+    }
+  return out;
+}
+} // namespace
+
+dataClass<float> dpss(int N,float WT,int numTapers)
+{
+  std::vector<double> tap = dpssDouble(N,double(WT),numTapers);
+  std::vector<float> Aout(tap.begin(),tap.end());
   dataClass<float> toReturn(N,numTapers,Aout);
-  
   return toReturn;
 }
 
 dataClass<double> dpss(int N,double WT,int numTapers)
 {
-  // Construct the prolate matrix
-  double Wfactor = double(WT)/double(N);
-  std::vector<double> A(N*N,2.0*Wfactor);
-  
-  double val;
-  for(int n=0;n<N;n++)
-    for(int m=n+1;m<N;m++)
-      {
-	val = 2.0*M_PI*Wfactor*double(n-m);
-	A[m*N+n] = std::sin(val)/(M_PI*double(n-m));
-      }
-  
-  std::vector<double> evs(N,0.0); // Store the eigenvalues
-  int info;
-  std::vector<int> ifail(N);
-  int eigsFound;
-  std::vector<double> Z(N*numTapers);
-  // Want to use the expert routine here. SSYEVX - only a certain number if eigenvalues are found.
-  //info = LAPACKE_ssyev(LAPACK_COL_MAJOR,'V','U',N,A.data(),N,evs.data());
-  info = LAPACKE_dsyevx(LAPACK_COL_MAJOR,'V','I','U',N,A.data(),N,0.5,1.1,N-numTapers+1,N,
-			0.0,&eigsFound,evs.data(),Z.data(),N,ifail.data());
-  if(info != 0)
-    {
-      std::cout << "ssyevx gave non zero info" << std::endl;
-      exit(1);
-    }
-  std::vector<double> Aout(N*numTapers);
-  for(int row=0;row<numTapers;row++)
-    for(int col=0;col<N;col++)
-      Aout[col*numTapers+row] = Z[(numTapers-row-1)*N+col];
-  
-  dataClass<double> toReturn(N,numTapers,Aout);
-  
+  dataClass<double> toReturn(N,numTapers,dpssDouble(N,WT,numTapers));
   return toReturn;
 }
+
 std::vector<std::vector<std::complex<float>>> computeSpectra(dataClass<float> datain,dataClass<float> tapers)
 {
   int numEpochs = datain.getNumEpochs();
@@ -243,10 +287,11 @@ std::vector<std::vector<std::complex<float>>> computeSpectra(dataClass<float> da
 	  std::vector<std::complex<float>> Ssum(numComps*numComps,0.0);
 	  for(int taper=0;taper<numTapers;taper++)
 	    {
-	      float scaleVal = 1.0/float(numTapers);
+	      // caxpy's alpha is a pointer to a complex scalar.
+      const std::complex<float> scaleVal(1.0f/float(numTapers),0.0f);
 	      cblas_caxpy(numComps*numComps,&scaleVal,Sall[epoch][taper][fp].data(),1,Ssum.data(),1);
 	    }
-	  float escale = 1.0/float(numEpochs);
+	  const std::complex<float> escale(1.0f/float(numEpochs),0.0f);
 	  cblas_caxpy(numComps*numComps,&escale,Ssum.data(),1,esum.data(),1);
 	}
       S[fp] = esum;
@@ -263,8 +308,18 @@ MVAR<float> mkAR(dataClass<float> datain,std::vector<int> lagList,float P)
   int numComps = datain.getNumComps();
 
   std::sort(lagList.begin(),lagList.end());
+  if(lagList.empty() || lagList.front() < 1)
+    {
+      std::cout << "mkAR: lagList must be non-empty with all lags >= 1" << std::endl;
+      exit(1);
+    }
 
   int maxLag = lagList.back();
+  if(maxLag >= epochPts)
+    {
+      std::cout << "mkAR: the largest lag must be shorter than an epoch" << std::endl;
+      exit(1);
+    }
   int numLags = lagList.size();
   int epochAdj = epochPts-maxLag;
   
@@ -296,7 +351,7 @@ MVAR<float> mkAR(dataClass<float> datain,std::vector<int> lagList,float P)
   int info;
   int m = numEpochs*epochAdj;
   int n = numLags*numComps;
-  float superb[n-1];
+  std::vector<float> superb(std::max(n-1,1));
   std::vector<float> S(n);
   std::vector<float> U(m*n);
   std::vector<float> VT(n*n);
@@ -307,12 +362,16 @@ MVAR<float> mkAR(dataClass<float> datain,std::vector<int> lagList,float P)
 			LHSBAK.data(),epochAdj*numEpochs,
 			S.data(),
 			U.data(),epochAdj*numEpochs,
-			VT.data(),numComps*numLags,superb);
+			VT.data(),numComps*numLags,superb.data());
+  if(info != 0)
+    {
+      std::cout << "mkAR: sgesvd failed (info = " << info << ")" << std::endl;
+      exit(1);
+    }
 
   // Look for small singular values.
 
   float Ssum = 0;
-  int breakVal;
   float Stotal = std::accumulate(S.begin(),S.end(),0.0f); // 0.0f: a plain 0 would sum in int, truncating each partial sum
   for(int indx=0;indx<n;indx++)
     {
@@ -379,7 +438,7 @@ std::vector<float> PCA(dataClass<float> datain)
     for(int row=0;row<N;row++)
       dataArray[col*N+row] = dT[row*numComps+col];
 
-  float superb[numComps-1];
+  std::vector<float> superb(std::max(numComps-1,1));
   std::vector<float> S(numComps);
   std::vector<float> VT(numComps*numComps);
   
@@ -389,11 +448,21 @@ std::vector<float> PCA(dataClass<float> datain)
 			    dataArray.data(),N,
 			    S.data(),
 			    &Unused,1,
-			    VT.data(),numComps,superb);
+			    VT.data(),numComps,superb.data());
+  if(info != 0)
+    {
+      std::cout << "PCA: sgesvd failed (info = " << info << ")" << std::endl;
+      exit(1);
+    }
 
   float Stotal = std::accumulate(S.begin(),S.end(),0.0f); // 0.0f: a plain 0 would sum in int, truncating each partial sum
   float P = 0.99995;// This is a choice. I want to catch any approximation of zero.
-  int nonZeroSingVals;
+  int nonZeroSingVals = 0;
+  if(!(Stotal > 0.0f))
+    {
+      std::cout << "PCA: data has no variance (all singular values are zero or not finite)" << std::endl;
+      exit(1);
+    }
   float Ssum = 0.0;
   for(int indx=0;indx<numComps;indx++)
     {

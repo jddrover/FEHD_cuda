@@ -6,6 +6,7 @@
 #include <cmath>
 #include <string>
 #include <algorithm>
+#include <cstdlib>
 
 
 template<typename T>
@@ -92,15 +93,20 @@ dataClass<T>::dataClass(int ePts,int comps,std::vector<T> datain,int samp)
     }
   else
     {
-      //std::cout << float(datain.size())/float(numComps) << std::endl;
-      if(std::floor(float(datain.size())/float(numComps)) == std::ceil(float(datain.size())/float(numComps)))
+      if(numComps <= 0 || epochPts <= 0)
+	{
+	  std::cout << "numComps and epochPts must be positive when data is supplied." << std::endl;
+	  exit(1);
+	}
+      // Integer remainder tests: exact at any size (float tests lose precision above 2^24).
+      if(datain.size() % size_t(numComps) == 0)
 	N = int(datain.size()/numComps);
       else
 	{
 	  std::cout << "data does not divide into components cleanly." << std::endl;
 	  exit(1);
 	}
-      if(std::floor(float(N)/float(epochPts)) == std::ceil(float(N)/float(epochPts)))
+      if(N % epochPts == 0)
 	numEpochs = int(N/epochPts);
       else
 	{
@@ -139,7 +145,7 @@ dataClass<T> dataClass<T>::isoEpoch(int epochNum)
 {
   std::vector<T> outPut(epochPts*numComps);
 
-  if(epochNum>=numEpochs)
+  if(epochNum < 0 || epochNum>=numEpochs)
     {
       std::cout << "Epoch out of bounds" << std::endl;
       exit(1);
@@ -159,7 +165,7 @@ dataClass<T> dataClass<T>::isoEpoch(int epochNum)
 template<class T>
 void dataClass<T>::removeEpoch(int epochNum)
 {
-  if(epochNum>=getNumEpochs())
+  if(epochNum < 0 || epochNum>=getNumEpochs())
     {
       std::cout << "Epoch out of bounds" << std::endl;
       exit(1);
@@ -185,8 +191,10 @@ void dataClass<T>::removeComponents(std::vector<int> compsToRemove)
   std::vector<int>::iterator it;
   it = std::unique(compsToRemove.begin(),compsToRemove.end());
   compsToRemove.resize(std::distance(compsToRemove.begin(),it));
-  
-  int numCompsToRemove = compsToRemove.size();
+
+  // Nothing to remove (calling back()/front() on an empty vector is undefined).
+  if(compsToRemove.empty())
+    return;
   if(compsToRemove.back() >= numComps)
     {
       std::cout << "Requested removal of a non-existant component (out of bounds)" << std::endl;
@@ -232,9 +240,9 @@ void dataClass<T>::keepComponents(std::vector<int> compList)
 
   for(int comp : compList)
     {
-      if(comp>=numComps)
+      if(comp < 0 || comp>=numComps)
 	{
-	  std::cout << "A component index is too large." << std::endl;
+	  std::cout << "A component index is out of range." << std::endl;
 	  exit(1);
 	}
     }
@@ -258,7 +266,7 @@ void dataClass<T>::addComponent(std::vector<T> datain)
   // When the dataClass is empty 
   if(dataVector.size() == 0)
     {
-      if(std::floor(float(datain.size())/float(epochPts)) != std::ceil(float(datain.size())/float(epochPts)))
+      if(epochPts <= 0 || datain.size() % size_t(epochPts) != 0)
 	{
 	  std::cout << "New component does not divide epochs" << std::endl;
 	  exit(1);
@@ -270,77 +278,42 @@ void dataClass<T>::addComponent(std::vector<T> datain)
     }
   else
     {
-      if(datain.size() != N)
+      if(datain.size() != size_t(N))
 	{
 	  std::cout << "Component to be added is the wrong length" << std::endl;
 	  exit(1);
 	}
-      // numComps is old here, on purpose for now.
-      
-      typename std::vector<T>::iterator it = dataVector.begin()+numComps;
-
+      // Build the interleaved array in one pass. (The previous version kept
+      // using an iterator after vector::insert, which invalidates it.)
+      std::vector<T> newData(size_t(N)*(numComps+1));
       for(int tp=0;tp<N;tp++)
 	{
-	  dataVector.insert(it,datain[tp]);
-	  it += numComps+1;
-	}	  
-
+	  std::copy(dataVector.begin()+size_t(tp)*numComps,
+		    dataVector.begin()+size_t(tp+1)*numComps,
+		    newData.begin()+size_t(tp)*(numComps+1));
+	  newData[size_t(tp)*(numComps+1)+numComps] = datain[tp];
+	}
+      dataVector.swap(newData);
       numComps = numComps+1;
     }
 
   return;
 }
 
+// Adds every epoch of datain, starting at epoch position loc.
 template<class T>
 void dataClass<T>::addEpoch(dataClass<T> datain,int loc)
 {
-  std::vector<T> dataVec = datain.isoEpoch(0).dataArray();
   if(datain.getEpochPoints() != epochPts)
     {
       std::cout << "Added epoch needs to have the same number of epoch points" << std::endl;
       exit(1);
     }
+  if(datain.getNumEpochs() == 0)
+    return;
   
-  if(dataVector.size() == 0)
-    {
-      if(std::floor(float(dataVec.size())/float(epochPts)) == std::ceil(float(dataVec.size())/float(epochPts)))
-	numComps = int(dataVec.size()/epochPts);
-      else
-	{
-	  std::cout << "The epoch to be added does not have the correct size" << std::endl;
-	  exit(1);
-	}
-      
-      dataVector = dataVec;
-      N += epochPts;
-      numEpochs++;
-    }
-  
-  else if(dataVec.size() != epochPts*numComps)
-    {
-      std::cout << "The epoch to be added does not have the correct size" << std::endl;
-      exit(1);
-    }
-  else
-    {
-      if(loc > numEpochs)
-	{
-	  std::cout << "Specified location is out of bounds" << std::endl;
-	  exit(1);
-	}
-      if(loc == numEpochs) // At the end
-	{
-	  dataVector.insert(dataVector.end(),dataVec.begin(),dataVec.end());
-	  N += epochPts;
-	  numEpochs++;
-	}
-      else
-	{
-	  dataVector.insert(dataVector.begin()+numComps*epochPts*loc,dataVec.begin(),dataVec.end());
-	  N += epochPts;
-	  numEpochs++;
-	}
-    }
+  for(int epoch=0;epoch<datain.getNumEpochs();epoch++)
+    addEpoch(datain.isoEpoch(epoch).dataArray(),loc+epoch);
   
   return;
 }
@@ -350,7 +323,7 @@ void dataClass<T>::addEpoch(std::vector<T> datain,int loc)
 {  
   if(dataVector.size() == 0)
     {
-      if(std::floor(float(datain.size())/float(epochPts)) == std::ceil(float(datain.size())/float(epochPts)))
+      if(epochPts > 0 && datain.size() > 0 && datain.size() % size_t(epochPts) == 0)
 	numComps = int(datain.size()/epochPts);
       else
 	{
@@ -359,39 +332,29 @@ void dataClass<T>::addEpoch(std::vector<T> datain,int loc)
 	}
       
       dataVector = datain;
-      N += epochPts;
-      numEpochs++;
+      N = epochPts;
+      numEpochs = 1;
     }
   
-  else if(datain.size() != epochPts*numComps)
+  else if(datain.size() != size_t(epochPts)*numComps)
     {
       std::cout << "The epoch to be added does not have the correct size" << std::endl;
       exit(1);
     }
   else
     {
-      if(loc > numEpochs)
+      if(loc < 0 || loc > numEpochs)
 	{
 	  std::cout << "Specified location is out of bounds" << std::endl;
 	  exit(1);
 	}
-      if(loc == numEpochs) // At the end
-	{
-	  dataVector.insert(dataVector.end(),datain.begin(),datain.end());
-	  N += epochPts;
-	  numEpochs++;
-	}
-      else
-	{
-	  dataVector.insert(dataVector.begin()+numComps*epochPts*loc,datain.begin(),datain.end());
-	  N += epochPts;
-	  numEpochs++;
-	}
+      dataVector.insert(dataVector.begin()+size_t(numComps)*epochPts*loc,datain.begin(),datain.end());
+      N += epochPts;
+      numEpochs++;
     }
   
   return;
 }
-
 template<class T>
 std::vector<T> dataClass<T>::dataArray()
 {

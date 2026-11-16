@@ -6,7 +6,7 @@
 #include <vector>
 
 
-// Butterworth filters. Need some testing.
+// Zero-phase Butterworth filters ("LP" or "HP", even order), as scipy.signal.sosfiltfilt.
 dataClass<float> butterFilter(dataClass<float>,std::string,float,int);
 dataClass<double> butterFilter(dataClass<double>,std::string,double,int);
 // Multiplies a matrix and the data.
@@ -20,8 +20,9 @@ dataClass<double> removeMean(dataClass<double>);
 dataClass<float> applyTapers(dataClass<float>, dataClass<float>);
 dataClass<double> applyTapers(dataClass<double>, dataClass<double>);
 
-dataClass<float> removeFLines(dataClass<float>, float);
-dataClass<double> removeFLines(dataClass<double>,double);
+// Removes the line at f0 (and its harmonics up to Nyquist if numHarmonics > 1).
+dataClass<float> removeFLines(dataClass<float>, float, int numHarmonics = 1);
+dataClass<double> removeFLines(dataClass<double>, double, int numHarmonics = 1);
 
 /*
 List of additional ways to manipulate the data.
